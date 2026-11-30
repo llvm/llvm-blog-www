@@ -1,6 +1,6 @@
 ---
 author: "David Rivera (RiverDave)"
-date: "2026-11-02"
+date: "2026-11-30"
 tags: ["GSoC", "ClangIR", "MLIR", "CUDA", "HIP", "offloading"]
 title: "GSoC 2026: Merging Host and Device ClangIR for Cross-Boundary CUDA/HIP Optimization"
 ---
