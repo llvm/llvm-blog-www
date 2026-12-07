@@ -1,0 +1,151 @@
+<!doctype html><html lang=en><head><title>GSoC 2026: Upstreaming -fbounds-safety - The LLVM Project Blog</title>
+<meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=description content="LLVM Project News and Details from the Trenches"><meta name=author content="Mohammed Ashraf"><meta property="og:url" content="https://blog.llvm.org/posts/2026-11-09-gsoc-upstreaming-fbounds-safety/"><meta property="og:site_name" content="The LLVM Project Blog"><meta property="og:title" content="GSoC 2026: Upstreaming -fbounds-safety"><meta property="og:description" content="Hi, I’m Mohammed Ashraf. For Google Summer of Code 2026, I worked on upstreaming parts of -fbounds-safety from Apple’s Swift fork of LLVM into mainline Clang. My mentors were Yeoul Na, Dan Liew and Henrik G."><meta property="og:locale" content="en"><meta property="og:type" content="article"><meta property="article:section" content="posts"><meta property="article:published_time" content="2026-12-07T00:00:00+00:00"><meta property="article:modified_time" content="2026-12-07T00:00:00+00:00"><meta property="article:tag" content="GSoC"><meta property="article:tag" content="Clang"><meta property="article:tag" content="Bounds-Safety"><meta property="article:tag" content="C"><meta name=twitter:card content="summary"><meta name=twitter:title content="GSoC 2026: Upstreaming -fbounds-safety"><meta name=twitter:description content="Hi, I’m Mohammed Ashraf. For Google Summer of Code 2026, I worked on upstreaming parts of -fbounds-safety from Apple’s Swift fork of LLVM into mainline Clang. My mentors were Yeoul Na, Dan Liew and Henrik G."><meta name=generator content="Hugo 0.128.0"><link rel=stylesheet href=https://blog.llvm.org/css/normalize.min.css><link rel=stylesheet href=https://blog.llvm.org/fontawesome/css/all.min.css><link rel=stylesheet href="https://fonts.googleapis.com/css?family=Roboto+Slab|Ruda"><link rel=stylesheet type=text/css href=https://blog.llvm.org/css/styles.css></head><body><div id=container><header><h1><a href=https://blog.llvm.org/>The LLVM Project Blog</a></h1><ul id=social-media><li><a href=https://www.facebook.com/llvmorg title=Facebook><i class="fab fa-facebook fa-lg"></i></a></li><li><a href=https://github.com/llvm title=GitHub><i class="fab fa-github fa-lg"></i></a></li><li><a href=https://twitter.com/llvmorg title=Twitter><i class="fab fa-twitter fa-lg"></i></a></li><li><a href=https://www.youtube.com/c/LLVMPROJ title=Youtube><i class="fab fa-youtube fa-lg"></i></a></li></ul><p><em>LLVM Project News and Details from the Trenches</em></p></header><nav><ul><li><a href=https://blog.llvm.org/about><i class="fa-li fa fa-lg"></i><span>About</span></a></li><li><a href=https://blog.llvm.org/posts><i class="fa-li fa fa-lg"></i><span>Posts</span></a></li><li><a href=https://blog.llvm.org/tags><i class="fa-li fa fa-lg"></i><span>Tags</span></a></li><li><a href=https://llvm.org/><i class="fa-li fa fa-lg"></i><span>llvm.org</span></a></li></ul></nav><main><article><h1>GSoC 2026: Upstreaming -fbounds-safety</h1><aside><ul><li>By Mohammed Ashraf</li><li><time class=post-date datetime=2026-12-07T00:00:00Z>Dec 7, 2026</time></li><li><em><a href=https://blog.llvm.org/tags/gsoc>#GSoC</a>
+,
+<a href=https://blog.llvm.org/tags/clang>#Clang</a>
+,
+<a href=https://blog.llvm.org/tags/bounds-safety>#bounds-safety</a>
+,
+<a href=https://blog.llvm.org/tags/c>#C</a></em></li><li>8 minute read</li></ul></aside><p>Hi, I&rsquo;m Mohammed Ashraf. For Google Summer of Code 2026, I worked on upstreaming
+parts of <code>-fbounds-safety</code> from Apple&rsquo;s Swift fork of LLVM into mainline Clang.
+My mentors were <a href=https://github.com/rapidsna>Yeoul Na</a>,
+<a href=https://github.com/delcypher>Dan Liew</a> and
+<a href=https://github.com/hnrklssn>Henrik G. Olsson</a>.</p><p>My work covered the parsing infrastructure for bounds attributes, shared
+validation, and support for the <code>counted_by</code> family on function parameters.</p><h2 id=why-pointer-bounds-belong-in-the-type>Why pointer bounds belong in the type</h2><p>A C API often passes a pointer alongside a count:</p><div class=highlight><pre tabindex=0 style=color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-c data-lang=c><span style=display:flex><span><span style=color:#66d9ef>void</span> <span style=color:#a6e22e>process</span>(<span style=color:#66d9ef>int</span> count, <span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span>data);
+</span></span></code></pre></div><p>The programmer knows that <code>count</code> describes the buffer behind <code>data</code>, but the
+declaration does not express that relationship. Bounds annotations make it
+explicit:</p><div class=highlight><pre tabindex=0 style=color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-c data-lang=c><span style=display:flex><span><span style=color:#75715e>#define __counted_by(n) __attribute__((counted_by(n)))
+</span></span></span><span style=display:flex><span><span style=color:#75715e></span>
+</span></span><span style=display:flex><span><span style=color:#66d9ef>void</span> <span style=color:#a6e22e>process</span>(<span style=color:#66d9ef>int</span> count, <span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span><span style=color:#a6e22e>__counted_by</span>(count) data);
+</span></span></code></pre></div><p>Here, the annotation describes a pointer to a buffer containing at least
+<code>count</code> elements. The related <code>sized_by</code> attribute expresses a size in bytes, and the
+<code>_or_null</code> variants allow a null pointer independently of the count.</p><p>The full <code>-fbounds-safety</code> extension uses bounds information to check pointer
+accesses and trap before an out-of-bounds access occurs. Its programming model
+combines explicit annotations at interface boundaries with pointers that carry
+bounds internally for local use. The
+<a href=https://clang.llvm.org/docs/BoundsSafety/BoundsSafety.html>design document</a>
+explains how this supports incremental adoption while preserving C ABI
+compatibility.</p><p>Throughout this post, <strong>upstream</strong> means
+<a href=https://github.com/llvm/llvm-project><code>llvm/llvm-project</code></a>, and <strong>downstream</strong>
+means the Swift LLVM fork,
+<a href=https://github.com/swiftlang/llvm-project><code>swiftlang/llvm-project</code></a>.
+Downstream provides the implementation being ported. My project contributes
+the frontend foundations needed to bring more of it upstream; the parameter
+patches described here do not implement the full runtime-checking model.</p><h2 id=preparing-the-parser>Preparing the parser</h2><p>Consider a struct where the count comes after the pointer:</p><div class=highlight><pre tabindex=0 style=color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-c data-lang=c><span style=display:flex><span><span style=color:#66d9ef>struct</span> buffer {
+</span></span><span style=display:flex><span>  <span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span><span style=color:#a6e22e>__counted_by</span>(len) data;
+</span></span><span style=display:flex><span>  <span style=color:#66d9ef>int</span> len;
+</span></span><span style=display:flex><span>};
+</span></span></code></pre></div><p>This is a motivating example for late parsing: when the parser reaches the
+annotation, it has not yet seen <code>len</code>. It can save the attribute&rsquo;s tokens,
+continue parsing the struct, and interpret the expression at the closing <code>}</code>,
+when all the fields are known.</p><p>Clang already had machinery for delayed attribute parsing, but its C and C++
+paths duplicated work. My
+<a href=https://github.com/llvm/llvm-project/pull/186033>#186033</a> removed the separate
+C attribute-parsing functions and made C struct fields use the existing
+<code>ParseLexedAttribute</code> and <code>ParseLexedAttributeList</code>, resolving
+<a href=https://github.com/llvm/llvm-project/issues/93263>#93263</a>.
+The follow-up,
+<a href=https://github.com/llvm/llvm-project/pull/206689>#206689</a>, shared the token
+replay machinery through <code>ParseLexedAttributeTokens</code>.</p><p>That machinery temporarily feeds saved tokens back into the parser and restores
+the surrounding token stream afterward. Sharing it means changes to this
+handling do not have to be maintained separately in the C and C++ paths.
+The corresponding downstream ports are
+<a href=https://github.com/swiftlang/llvm-project/pull/12446>#12446</a> and
+<a href=https://github.com/swiftlang/llvm-project/pull/14170>#14170</a>.</p><p>Replaying the tokens was only part of the problem. A bounds annotation can
+belong to a particular pointer within a type. In an out parameter such as
+<code>int *__counted_by(n) *result</code>, the count describes the inner <code>int *</code>. Clang
+must preserve that position even when it cannot yet parse the count.</p><h2 id=how-the-late-parsing-design-changed>How the late-parsing design changed</h2><p>The late-parsing design was still evolving while I was implementing
+function-parameter support. Yeoul led the infrastructure work, and I initially
+built parameter support on the placeholder approach, including implementing
+<code>LateParsedAttrType</code>. When the design changed to completing
+<code>CountAttributedType</code> in place, I had to rework my parameter implementation
+around the new model.</p><h3 id=remembering-a-position>Remembering a position</h3><p>The first approach,
+<a href=https://github.com/llvm/llvm-project/pull/166491>#166491</a>, recorded the
+pointer level where an attribute appeared and applied the parsed attribute
+there later.</p><p>Reviewers raised two concerns: a pointer level put
+bounds-specific information into the general late-parsed attribute machinery,
+and it could not describe every position inside a more complicated C++ type.
+Even though this work targets C, the representation needed room to grow.</p><h3 id=building-a-placeholder>Building a placeholder</h3><p>The next approach placed a temporary type node exactly where the attribute
+belonged. That node, <code>LateParsedAttrType</code>, wrapped the underlying type and
+retained the late-parsed attribute. Once the count was available, a
+<code>TreeTransform</code>, Clang&rsquo;s machinery for rebuilding AST structures, would replace
+the placeholder with a <code>CountAttributedType</code>.</p><p>I implemented the placeholder node in
+<a href=https://github.com/llvm/llvm-project/pull/204125>#204125</a>.
+Adding a type reaches beyond its class definition: the AST context,
+visitors, type locations, serialization, printing and other consumers all need
+to account for it. The node was intended to be temporary and resolved before
+later compiler stages needed a finished type.</p><p>Yeoul&rsquo;s proposed resolver,
+<a href=https://github.com/llvm/llvm-project/pull/212906>#212906</a>, also introduced
+a dependence bit to identify types containing a placeholder. I initially built
+parameter support on that approach.</p><h3 id=completing-the-real-node-in-place>Completing the real node in place</h3><p>Review exposed costs in the placeholder design. Replacing a node required
+rebuilding the types containing it, while tracking unresolved attributes added
+another use of Clang&rsquo;s already complicated type-dependence machinery.</p><p>Review led to a simpler design: create the actual <code>CountAttributedType</code>
+immediately and supply its count expression later. Yeoul implemented that
+direction in <a href=https://github.com/llvm/llvm-project/pull/223267>#223267</a>.
+The enclosing types can keep pointing to the same node throughout parsing:</p><div style=overflow-x:auto><table><thead><tr><th>Stage</th><th>Placeholder approach</th><th>Complete the node in place</th></tr></thead><tbody><tr><td>First encounter</td><td>Create a temporary wrapper</td><td>Create <code>CountAttributedType</code> with its count pending</td></tr><tr><td>Count becomes available</td><td>Replace the wrapper and rebuild enclosing types</td><td>Fill in the existing node</td></tr><tr><td>Track pending work</td><td>Propagate a dependence bit</td><td>Keep a list of pending attributes and their nodes</td></tr></tbody></table></div><p>This introduced a constraint on sharing type nodes. Clang normally reuses many
+types through a process called uniquing. Two incomplete counted types can have
+the same underlying pointer type but eventually refer to different counts.
+Sharing them before those counts are known would make completing one change
+the other. The incomplete nodes therefore remain separate, including after
+completion.</p><p>This change directly affected my parameter late-parsing work. The earlier
+implementation rebuilt parameter types to replace their placeholders. In the
+revised prototype, the types stayed in place, and the parameter list became
+responsible for completing their count expressions once all parameters had
+been parsed. The checks on which declarations a count could reference remained
+useful, but the machinery for resolving and applying the attributes had to
+change.</p><p>The merged infrastructure is also separate from activating type-attribute
+handling and late parsing, which remain in Yeoul&rsquo;s
+<a href=https://github.com/llvm/llvm-project/pull/233582>#233582</a> and
+<a href=https://github.com/llvm/llvm-project/pull/233583>#233583</a>.</p><h2 id=separating-type-checks-from-count-checks>Separating type checks from count checks</h2><p>Delayed parsing naturally divides validation into two stages. When Clang builds
+the type, it can check its shape: whether the annotation is attached to a
+pointer or array, and whether its pointee or element type is permitted. Later,
+when the relevant declarations are in scope, it can resolve and check the
+count expression.</p><p>My <a href=https://github.com/llvm/llvm-project/pull/227774>#227774</a> prepares the
+first stage. It adds shared validation for the four attribute variants so
+subsequent patches can use the same type checks for attributes parsed
+immediately and attributes parsed later.</p><h2 id=bounds-attributes-on-function-parameters>Bounds attributes on function parameters</h2><p>The following four PRs add support for bounds attributes on function parameters.
+They depend on Yeoul&rsquo;s type-attribute handling in
+<a href=https://github.com/llvm/llvm-project/pull/233582>#233582</a>.
+The series is still awaiting integration into mainline Clang.</p><p>Parameter counts do not yet affect <code>-fsanitize=array-bounds</code> checks or
+<code>__builtin_dynamic_object_size</code>.</p><h3 id=basic-parameters>Basic parameters</h3><p><a href=https://github.com/llvm/llvm-project/pull/234941>#234941</a> supports counts
+that can be parsed where they are written:</p><div class=highlight><pre tabindex=0 style=color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-c data-lang=c><span style=display:flex><span><span style=color:#66d9ef>void</span> <span style=color:#a6e22e>process</span>(<span style=color:#66d9ef>int</span> count, <span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span><span style=color:#a6e22e>__counted_by</span>(count) data);
+</span></span></code></pre></div><p>Here, <code>count</code> has already been declared. The patch records the annotation in
+the parameter&rsquo;s type and checks its argument. It shares the integer and simple
+declaration-reference checks with fields, and checks that the referenced
+declaration is a parameter.</p><p>Reversing the parameter order needs a further step:</p><div class=highlight><pre tabindex=0 style=color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-c data-lang=c><span style=display:flex><span><span style=color:#66d9ef>void</span> <span style=color:#a6e22e>process_later</span>(<span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span><span style=color:#a6e22e>__counted_by</span>(count) data, <span style=color:#66d9ef>int</span> count);
+</span></span></code></pre></div><p>The current stack diagnoses the undeclared <code>count</code> in this example. Parameter
+late parsing is separate work.</p><h3 id=array-parameters>Array parameters</h3><p>In C, an array parameter is adjusted to a pointer. That adjustment must preserve
+an annotation written on the parameter:</p><div class=highlight><pre tabindex=0 style=color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-c data-lang=c><span style=display:flex><span><span style=color:#66d9ef>void</span> <span style=color:#a6e22e>process_array</span>(<span style=color:#66d9ef>int</span> count, <span style=color:#66d9ef>int</span> data[] <span style=color:#a6e22e>__counted_by</span>(count));
+</span></span></code></pre></div><p><a href=https://github.com/llvm/llvm-project/pull/234950>#234950</a> transfers the count
+to the resulting pointer type, even when other type attributes follow the
+count. It rejects an array parameter that combines an explicit array size with
+a count annotation.</p><h3 id=out-parameters>Out parameters</h3><p>An API can return a buffer and its length through pointers supplied by the
+caller:</p><div class=highlight><pre tabindex=0 style=color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-c data-lang=c><span style=display:flex><span><span style=color:#66d9ef>void</span> <span style=color:#a6e22e>make_buffer</span>(<span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span>len, <span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span><span style=color:#a6e22e>__counted_by</span>(<span style=color:#f92672>*</span>len) <span style=color:#f92672>*</span>buf);
+</span></span></code></pre></div><p>The count here describes the buffer pointer stored through <code>buf</code>; its value
+comes from dereferencing <code>len</code>.
+<a href=https://github.com/llvm/llvm-project/pull/234963>#234963</a> supports this
+relationship, allowing a count one pointer level below the parameter and a
+count expression that dereferences an earlier parameter. Deeper nesting, or
+counts on both the inner and outer pointers, remains rejected.</p><h3 id=redeclarations>Redeclarations</h3><p>A function can be declared more than once, such as in a header and again in
+its implementation. Those declarations must agree on which parameter provides
+a pointer&rsquo;s count. The parameter names can differ:</p><div class=highlight><pre tabindex=0 style=color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-c data-lang=c><span style=display:flex><span><span style=color:#66d9ef>void</span> <span style=color:#a6e22e>process</span>(<span style=color:#66d9ef>int</span> n, <span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span><span style=color:#a6e22e>__counted_by</span>(n) data);
+</span></span><span style=display:flex><span><span style=color:#66d9ef>void</span> <span style=color:#a6e22e>process</span>(<span style=color:#66d9ef>int</span> count, <span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span><span style=color:#a6e22e>__counted_by</span>(count) buffer);
+</span></span></code></pre></div><p>Both declarations describe the same relationship: the second parameter points
+to a buffer whose element count is given by the first parameter. Renaming <code>n</code>
+to <code>count</code> and <code>data</code> to <code>buffer</code> does not change that relationship.</p><p>Removing the count is a conflict in an ordinary user declaration:</p><div class=highlight><pre tabindex=0 style=color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-c data-lang=c><span style=display:flex><span><span style=color:#66d9ef>void</span> <span style=color:#a6e22e>drop</span>(<span style=color:#66d9ef>int</span> n, <span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span><span style=color:#a6e22e>__counted_by</span>(n) p);
+</span></span><span style=display:flex><span><span style=color:#66d9ef>void</span> <span style=color:#a6e22e>drop</span>(<span style=color:#66d9ef>int</span> n, <span style=color:#66d9ef>int</span> <span style=color:#f92672>*</span>p);
+</span></span></code></pre></div><p><a href=https://github.com/llvm/llvm-project/pull/234981>#234981</a> checks these
+relationships, including counts on out parameters. It also handles functions
+declared through function typedefs or <code>__typeof__</code>: the counts must refer to
+the new function&rsquo;s own parameters. The compatibility check has an exception
+when either declaration comes from a system header.</p><h2 id=status>Status</h2><div style=overflow-x:auto><table><thead><tr><th>Contribution</th><th>Upstream</th><th>Downstream mirror</th><th>Status</th></tr></thead><tbody><tr><td>Unify <code>ParseLexedAttribute</code></td><td><a href=https://github.com/llvm/llvm-project/pull/186033>#186033</a></td><td><a href=https://github.com/swiftlang/llvm-project/pull/12446>#12446</a></td><td>Both merged</td></tr><tr><td>Add <code>LateParsedAttrType</code> for the earlier design</td><td><a href=https://github.com/llvm/llvm-project/pull/204125>#204125</a></td><td>—</td><td>Merged</td></tr><tr><td>Unify <code>ParseLexedAttributeTokens</code></td><td><a href=https://github.com/llvm/llvm-project/pull/206689>#206689</a></td><td><a href=https://github.com/swiftlang/llvm-project/pull/14170>#14170</a></td><td>Both merged</td></tr><tr><td>Shared type-shape validation</td><td><a href=https://github.com/llvm/llvm-project/pull/227774>#227774</a></td><td>—</td><td>Merged</td></tr><tr><td>Basic function parameters</td><td><a href=https://github.com/llvm/llvm-project/pull/234941>#234941</a></td><td>—</td><td>Open draft</td></tr><tr><td>Array parameters</td><td><a href=https://github.com/llvm/llvm-project/pull/234950>#234950</a></td><td>—</td><td>Open draft</td></tr><tr><td>Out parameters</td><td><a href=https://github.com/llvm/llvm-project/pull/234963>#234963</a></td><td>—</td><td>Open draft</td></tr><tr><td>Redeclaration checks</td><td><a href=https://github.com/llvm/llvm-project/pull/234981>#234981</a></td><td>—</td><td>Open draft</td></tr></tbody></table></div><h2 id=what-comes-next>What comes next</h2><p>The immediate goal is to finish review and land the parameter series. Parameter
+late parsing follows, building on the type-attribute activation work so counts
+can refer to parameters declared later in the list.</p><p>Beyond that are return types, local and global variables, and the remaining
+<code>-fbounds-safety</code> attributes.</p><h2 id=acknowledgements>Acknowledgements</h2><p>Thank you to my mentors, <a href=https://github.com/rapidsna>Yeoul Na</a>,
+<a href=https://github.com/delcypher>Dan Liew</a> and
+<a href=https://github.com/hnrklssn>Henrik G. Olsson</a>, for their guidance, reviews and
+design discussions throughout the project.</p><p>Thanks also to the Clang reviewers whose feedback shaped these changes, and to
+the downstream contributors whose implementation this work builds on. Thank you to
+the LLVM Foundation for organizing LLVM&rsquo;s participation and to Google Summer
+of Code for the opportunity to contribute.</p></article><section class=post-nav><ul><li><a href=https://blog.llvm.org/posts/2026-gsoc-cir-offload-merge/><i class="fa fa-chevron-circle-left"></i> GSoC 2026: Merging Host and Device ClangIR for Cross-Boundary CUDA/HIP Optimization</a></li><li></li></ul></section></main><footer><ul><li><h6>llvm.org |
+Rendered by <a href=https://gohugo.io title=Hugo>Hugo</a> |
+<a href=https://blog.llvm.org/index.xml>Subscribe</a></h6></li></ul></footer></div><script src=https://blog.llvm.org/js/scripts.js></script></body></html>
