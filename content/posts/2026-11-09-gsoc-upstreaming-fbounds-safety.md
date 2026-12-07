@@ -1,6 +1,6 @@
 ---
 author: "Mohammed Ashraf"
-date: "2026-11-09"
+date: "2026-12-07"
 tags: ["GSoC", "Clang", "bounds-safety", "C"]
 title: "GSoC 2026: Upstreaming -fbounds-safety"
 ---
